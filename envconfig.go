@@ -340,11 +340,11 @@ func ProcessWith(ctx context.Context, c *Config) error {
 	}
 	c.Mutators = mus
 
-	return processWith(ctx, c)
+	return processWith(ctx, c, "")
 }
 
 // processWith is a helper that retains configuration from the parent structs.
-func processWith(ctx context.Context, c *Config) error {
+func processWith(ctx context.Context, c *Config, parentKey string) error {
 	i := c.Target
 
 	l := c.Lookuper
@@ -402,6 +402,14 @@ func processWith(ctx context.Context, c *Config) error {
 		key, opts, err := keyAndOpts(tag)
 		if err != nil {
 			return fmt.Errorf("%s: %w", tf.Name, err)
+		}
+
+		if parentKey != "" {
+			if key == "" {
+				key = parentKey
+			} else {
+				key = fmt.Sprintf("%s_%s", parentKey, key)
+			}
 		}
 
 		// NoInit is only permitted on pointers.
@@ -502,7 +510,7 @@ func processWith(ctx context.Context, c *Config) error {
 				DefaultOverwrite: overwrite,
 				DefaultRequired:  required,
 				Mutators:         mutators,
-			}); err != nil {
+			}, key); err != nil {
 				return fmt.Errorf("%s: %w", tf.Name, err)
 			}
 
