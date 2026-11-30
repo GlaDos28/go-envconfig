@@ -18,7 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sethvargo/go-envconfig"
+	"github.com/glados28/go-envconfig"
 )
 
 type CustomStruct struct {

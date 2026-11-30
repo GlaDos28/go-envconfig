@@ -436,9 +436,21 @@ func processWith(ctx context.Context, c *Config, parentKey string) error {
 		decodeUnset := structDecodeUnset || opts.DecodeUnset
 		required := structRequired || opts.Required
 
+		// Values stored in an interface are not addressable, so work on an
+		// addressable copy of the dynamic value and store it back afterwards. A nil
+		// interface carries no concrete type and is left as is.
+		storeIface := func() {}
+		if ef.Kind() == reflect.Interface && !ef.IsNil() {
+			iface := ef
+			cp := reflect.New(iface.Elem().Type()).Elem()
+			cp.Set(iface.Elem())
+			storeIface = func() { iface.Set(cp) }
+			ef = cp
+		}
+
+		origin := ef
 		isNilStructPtr := false
 		setNilStruct := func(v reflect.Value) {
-			origin := e.Field(i)
 			if isNilStructPtr {
 				empty := reflect.New(origin.Type().Elem()).Interface()
 
@@ -492,6 +504,7 @@ func processWith(ctx context.Context, c *Config, parentKey string) error {
 					}
 
 					setNilStruct(ef)
+					storeIface()
 					continue
 				}
 			}
@@ -515,6 +528,7 @@ func processWith(ctx context.Context, c *Config, parentKey string) error {
 			}
 
 			setNilStruct(ef)
+			storeIface()
 			continue
 		}
 
@@ -574,6 +588,7 @@ func processWith(ctx context.Context, c *Config, parentKey string) error {
 		if err := processField(ctx, val, ef, delimiter, separator, noInit); err != nil {
 			return fmt.Errorf("%s: %w", tf.Name, err)
 		}
+		storeIface()
 	}
 
 	return nil

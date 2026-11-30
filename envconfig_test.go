@@ -3106,6 +3106,197 @@ func TestProcessWith(t *testing.T) {
 				Field3: "",
 			},
 		},
+
+		// Interfaces
+		{
+			name: "interface/nil",
+			target: &struct {
+				Field any
+			}{},
+			lookuper: MapLookuper(map[string]string{
+				"MEAT_TYPE": "pork",
+			}),
+			exp: &struct {
+				Field any
+			}{},
+		},
+		{
+			name: "interface/struct_value",
+			target: &struct {
+				Field any
+			}{
+				Field: Meat{},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"MEAT_TYPE": "pork",
+			}),
+			exp: &struct {
+				Field any
+			}{
+				Field: Meat{Type: "pork"},
+			},
+		},
+		{
+			name: "interface/struct_value_prefix",
+			target: &struct {
+				Field any `env:",prefix=FOO_"`
+			}{
+				Field: Meat{},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"FOO_MEAT_TYPE": "pork",
+			}),
+			exp: &struct {
+				Field any `env:",prefix=FOO_"`
+			}{
+				Field: Meat{Type: "pork"},
+			},
+		},
+		{
+			name: "interface/struct_value_no_overwrite",
+			target: &struct {
+				Field any
+			}{
+				Field: Meat{Type: "chicken"},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"MEAT_TYPE": "pork",
+			}),
+			exp: &struct {
+				Field any
+			}{
+				Field: Meat{Type: "chicken"},
+			},
+		},
+		{
+			name: "interface/struct_value_overwrite",
+			target: &struct {
+				Field any
+			}{
+				Field: Meat{Type: "chicken"},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"MEAT_TYPE": "pork",
+			}),
+			defOverwrite: true,
+			exp: &struct {
+				Field any
+			}{
+				Field: Meat{Type: "pork"},
+			},
+		},
+		{
+			name: "interface/struct_pointer",
+			target: &struct {
+				Field any
+			}{
+				Field: &Meat{},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"MEAT_TYPE": "pork",
+			}),
+			exp: &struct {
+				Field any
+			}{
+				Field: &Meat{Type: "pork"},
+			},
+		},
+		{
+			name: "interface/struct_nil_pointer",
+			target: &struct {
+				Field any
+			}{
+				Field: (*Meat)(nil),
+			},
+			lookuper: MapLookuper(map[string]string{
+				"MEAT_TYPE": "pork",
+			}),
+			exp: &struct {
+				Field any
+			}{
+				Field: &Meat{Type: "pork"},
+			},
+		},
+		{
+			name: "interface/struct_nil_pointer_noinit",
+			target: &struct {
+				Field any
+			}{
+				Field: (*Meat)(nil),
+			},
+			lookuper:  MapLookuper(map[string]string{}),
+			defNoInit: true,
+			exp: &struct {
+				Field any
+			}{
+				Field: (*Meat)(nil),
+			},
+		},
+		{
+			name: "interface/nested_struct_value",
+			target: &struct {
+				Field any
+			}{
+				Field: Bread{Meat: Meat{}},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"BREAD_NAME": "rye",
+				"MEAT_TYPE":  "pork",
+			}),
+			exp: &struct {
+				Field any
+			}{
+				Field: Bread{Name: "rye", Meat: Meat{Type: "pork"}},
+			},
+		},
+		{
+			name: "interface/string_value",
+			target: &struct {
+				Field any `env:"FIELD"`
+			}{
+				Field: "",
+			},
+			lookuper: MapLookuper(map[string]string{
+				"FIELD": "foo",
+			}),
+			exp: &struct {
+				Field any `env:"FIELD"`
+			}{
+				Field: "foo",
+			},
+		},
+		{
+			name: "interface/string_nil_pointer",
+			target: &struct {
+				Field any `env:"FIELD"`
+			}{
+				Field: (*string)(nil),
+			},
+			lookuper: MapLookuper(map[string]string{
+				"FIELD": "foo",
+			}),
+			exp: &struct {
+				Field any `env:"FIELD"`
+			}{
+				Field: ptrTo("foo"),
+			},
+		},
+		{
+			name: "interface/decoder_value",
+			target: &struct {
+				Field any `env:"FIELD"`
+			}{
+				Field: CustomDecoderType{},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"FIELD": "foo",
+			}),
+			exp: &struct {
+				Field any `env:"FIELD"`
+			}{
+				Field: CustomDecoderType{value: "CUSTOM-foo"},
+			},
+		},
 	}
 
 	for _, tc := range cases {
