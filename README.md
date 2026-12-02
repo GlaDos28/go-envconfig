@@ -247,7 +247,7 @@ Types that implement `gob.Decoder` are processed as such.
 
 ### Slices
 
-Slices are specified as comma-separated values.
+Slices of primitive types are specified as comma-separated values.
 
 ```go
 type MyStruct struct {
@@ -261,6 +261,31 @@ export MYVAR="a,b,c,d" # []string{"a", "b", "c", "d"}
 
 Note that byte slices are special cased and interpreted as strings from the
 environment.
+
+Slices (and arrays) of structs use indexed environment variable names. The
+slice length is derived from the maximum numeric index present among matching
+keys (`MY_ARRAY_<idx>` / `MY_ARRAY_<idx>_...`). Gaps are filled with zero-value
+elements.
+
+```go
+type Item struct {
+  Type string `env:"TYPE"`
+}
+
+type MyStruct struct {
+  Items []Item `env:"MY_ARRAY"`
+}
+```
+
+```bash
+export MY_ARRAY_0_TYPE="a"
+export MY_ARRAY_2_TYPE="c"
+# Items has length 3: [{Type: "a"}, {}, {Type: "c"}]
+```
+
+This requires a lookuper that can list keys (`KeysLookuper`; the built-in OS,
+map, multi, and prefix lookupers do). Nested struct slices recurse the same way
+(`MY_ARRAY_0_INNER_0_FIELD`).
 
 
 ### Maps

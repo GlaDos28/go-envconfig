@@ -89,6 +89,7 @@ const (
 	ErrInvalidEnvvarName  = internalError("invalid environment variable name")
 	ErrInvalidMapItem     = internalError("invalid map item")
 	ErrLookuperNil        = internalError("lookuper cannot be nil")
+	ErrLookuperNoKeys     = internalError("lookuper does not support key enumeration")
 	ErrMissingKey         = internalError("missing key")
 	ErrMissingRequired    = internalError("missing required value")
 	ErrNoInitNotPtr       = internalError("field must be a pointer to have noinit")
@@ -98,6 +99,7 @@ const (
 	ErrPrivateField       = internalError("cannot parse private fields")
 	ErrRequiredAndDefault = internalError("field cannot be required and have a default value")
 	ErrUnknownOption      = internalError("unknown option")
+	ErrIndexOutOfBounds   = internalError("env index exceeds array length")
 )
 
 // Lookuper is an interface that provides a lookup for a string-based key.
@@ -106,6 +108,14 @@ type Lookuper interface {
 	// value. If a value is found, it returns the value and true. If a value is
 	// not found, it returns the empty string and false.
 	Lookup(key string) (string, bool)
+}
+
+// KeysLookuper is an optional extension to [Lookuper] that can list all keys.
+// It is required when decoding slices or arrays of structs via indexed
+// environment variable names (e.g. MY_ARRAY_0_FIELD).
+type KeysLookuper interface {
+	Lookuper
+	Keys() []string
 }
 
 var _ Lookuper = (LookuperFunc)(nil)
@@ -124,9 +134,21 @@ type osLookuper struct{}
 
 // Verify implements interface.
 var _ Lookuper = (*osLookuper)(nil)
+var _ KeysLookuper = (*osLookuper)(nil)
 
 func (o *osLookuper) Lookup(key string) (string, bool) {
 	return os.LookupEnv(key)
+}
+
+func (o *osLookuper) Keys() []string {
+	environ := os.Environ()
+	keys := make([]string, 0, len(environ))
+
+	for _, entry := range environ {
+		key, _, _ := strings.Cut(entry, "=")
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 // OsLookuper returns a lookuper that uses the environment ([os.LookupEnv]) to
@@ -138,10 +160,19 @@ func OsLookuper() Lookuper {
 type mapLookuper map[string]string
 
 var _ Lookuper = (*mapLookuper)(nil)
+var _ KeysLookuper = (*mapLookuper)(nil)
 
 func (m mapLookuper) Lookup(key string) (string, bool) {
 	v, ok := m[key]
 	return v, ok
+}
+
+func (m mapLookuper) Keys() []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 // MapLookuper looks up environment configuration from a provided map. This is
@@ -156,6 +187,7 @@ type multiLookuper struct {
 }
 
 var _ Lookuper = (*multiLookuper)(nil)
+var _ KeysLookuper = (*multiLookuper)(nil)
 
 func (m *multiLookuper) Lookup(key string) (string, bool) {
 	for _, l := range m.ls {
@@ -164,6 +196,25 @@ func (m *multiLookuper) Lookup(key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func (m *multiLookuper) Keys() []string {
+	seen := make(map[string]struct{})
+	var keys []string
+	for _, l := range m.ls {
+		kl, ok := l.(KeysLookuper)
+		if !ok {
+			continue
+		}
+		for _, k := range kl.Keys() {
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 // PrefixLookuper looks up environment configuration using the specified prefix.
@@ -181,12 +232,29 @@ type prefixLookuper struct {
 	prefix string
 }
 
+var _ KeysLookuper = (*prefixLookuper)(nil)
+
 func (p *prefixLookuper) Lookup(key string) (string, bool) {
 	return p.l.Lookup(p.Key(key))
 }
 
 func (p *prefixLookuper) Key(key string) string {
 	return p.prefix + key
+}
+
+func (p *prefixLookuper) Keys() []string {
+	kl, ok := p.l.(KeysLookuper)
+	if !ok {
+		return nil
+	}
+	var keys []string
+	for _, k := range kl.Keys() {
+		if !strings.HasPrefix(k, p.prefix) {
+			continue
+		}
+		keys = append(keys, strings.TrimPrefix(k, p.prefix))
+	}
+	return keys
 }
 
 func (p *prefixLookuper) Unwrap() Lookuper {
@@ -532,6 +600,30 @@ func processWith(ctx context.Context, c *Config, parentKey string) error {
 			continue
 		}
 
+		// Special case: slices/arrays of structs use indexed env keys
+		// (e.g. MY_ARRAY_0_FIELD) instead of comma-separated values.
+		if filled, err := processStructSlice(ctx, &processStructSliceArgs{
+			fieldName:   tf.Name,
+			key:         key,
+			tag:         tag,
+			ef:          ef,
+			origin:      origin,
+			l:           l,
+			delimiter:   delimiter,
+			separator:   separator,
+			noInit:      noInit,
+			overwrite:   overwrite,
+			decodeUnset: decodeUnset,
+			required:    required,
+			opts:        opts,
+			mutators:    mutators,
+		}); err != nil {
+			return err
+		} else if filled {
+			storeIface()
+			continue
+		}
+
 		// It's invalid to have a prefix on a non-struct field.
 		if opts.Prefix != "" {
 			return ErrPrefixNotStruct
@@ -592,6 +684,192 @@ func processWith(ctx context.Context, c *Config, parentKey string) error {
 	}
 
 	return nil
+}
+
+type processStructSliceArgs struct {
+	fieldName   string
+	key         string
+	tag         string
+	ef          reflect.Value
+	origin      reflect.Value
+	l           Lookuper
+	delimiter   string
+	separator   string
+	noInit      bool
+	overwrite   bool
+	decodeUnset bool
+	required    bool
+	opts        *options
+	mutators    []Mutator
+}
+
+// processStructSlice handles slices/arrays whose elements are structs (or
+// pointers to structs) using indexed environment variable names.
+// The boolean return is true when this path handled the field.
+func processStructSlice(ctx context.Context, a *processStructSliceArgs) (bool, error) {
+	ef := a.ef
+
+	// Unwrap pointer-to-slice / pointer-to-array for type detection. Nil
+	// pointers are left as-is until we know whether indexed keys exist.
+	isNilPtr := false
+	for ef.Kind() == reflect.Ptr {
+		elemKind := ef.Type().Elem().Kind()
+		if elemKind != reflect.Slice && elemKind != reflect.Array {
+			return false, nil
+		}
+		if ef.IsNil() {
+			isNilPtr = true
+			ef = reflect.New(ef.Type().Elem()).Elem()
+			break
+		}
+		ef = ef.Elem()
+	}
+
+	if ef.Kind() != reflect.Slice && ef.Kind() != reflect.Array {
+		return false, nil
+	}
+
+	elemType := ef.Type().Elem()
+	for elemType.Kind() == reflect.Ptr {
+		elemType = elemType.Elem()
+	}
+	if elemType.Kind() != reflect.Struct {
+		return false, nil
+	}
+
+	// No env key means we cannot form indexed names.
+	if a.key == "" {
+		return false, nil
+	}
+
+	// Prefer a custom decoder on the slice/array itself when the bare key is
+	// set (same precedence as nested structs).
+	val, found, usedDefault, err := lookup(a.key, false, a.opts.Default, a.l)
+	if err != nil && !errors.Is(err, ErrMissingKey) {
+		return true, fmt.Errorf("%s: %w", a.fieldName, err)
+	}
+	if found || usedDefault || a.decodeUnset {
+		decTarget := a.ef
+		for decTarget.CanAddr() {
+			decTarget = decTarget.Addr()
+		}
+		if ok, err := processAsDecoder(ctx, val, decTarget); ok {
+			if err != nil {
+				return true, err
+			}
+			return true, nil
+		}
+	}
+
+	kl, ok := a.l.(KeysLookuper)
+	if !ok {
+		return true, fmt.Errorf("%s: %w", a.fieldName, ErrLookuperNoKeys)
+	}
+
+	maxIdx, hasIndex := maxIndexForKey(kl.Keys(), a.key)
+	if !hasIndex {
+		if a.required {
+			resolvedKey := a.key
+			if keyer, ok := a.l.(keyedLookuper); ok {
+				resolvedKey = keyer.Key(resolvedKey)
+			}
+			return true, fmt.Errorf("%s: %w: %s", a.fieldName, ErrMissingRequired, resolvedKey)
+		}
+		// Leave existing value as-is (including nil pointer / empty slice).
+		return true, nil
+	}
+
+	targetLen := maxIdx + 1
+
+	if isNilPtr {
+		a.origin.Set(reflect.New(a.origin.Type().Elem()))
+		ef = a.origin.Elem()
+	}
+
+	switch ef.Kind() {
+	case reflect.Slice:
+		if ef.Len() < targetLen {
+			grown := reflect.MakeSlice(ef.Type(), targetLen, targetLen)
+			reflect.Copy(grown, ef)
+			ef.Set(grown)
+		}
+	case reflect.Array:
+		if maxIdx >= ef.Len() {
+			return true, fmt.Errorf("%s: %w", a.fieldName, ErrIndexOutOfBounds)
+		}
+	}
+
+	plu := a.l
+	if a.opts.Prefix != "" {
+		plu = PrefixLookuper(a.opts.Prefix, a.l)
+	}
+
+	for i := 0; i < targetLen; i++ {
+		elem := ef.Index(i)
+		parentKey := fmt.Sprintf("%s_%d", a.key, i)
+
+		var target any
+		switch {
+		case elem.Kind() == reflect.Ptr:
+			if elem.IsNil() {
+				elem.Set(reflect.New(elem.Type().Elem()))
+			}
+			target = elem.Interface()
+		default:
+			target = elem.Addr().Interface()
+		}
+
+		if err := processWith(ctx, &Config{
+			Target:             target,
+			Lookuper:           plu,
+			DefaultDelimiter:   a.delimiter,
+			DefaultSeparator:   a.separator,
+			DefaultNoInit:      a.noInit,
+			DefaultOverwrite:   a.overwrite,
+			DefaultDecodeUnset: a.decodeUnset,
+			DefaultRequired:    a.required,
+			Mutators:           a.mutators,
+		}, parentKey); err != nil {
+			return true, fmt.Errorf("%s[%d]: %w", a.fieldName, i, err)
+		}
+	}
+
+	return true, nil
+}
+
+// maxIndexForKey finds the maximum numeric index in keys matching
+// `<fieldKey>_<idx>` or `<fieldKey>_<idx>_...`.
+func maxIndexForKey(keys []string, fieldKey string) (int, bool) {
+	prefix := fieldKey + "_"
+	maxIdx := -1
+	found := false
+
+	for _, k := range keys {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		rest := k[len(prefix):]
+		i := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i == 0 {
+			continue
+		}
+		if i < len(rest) && rest[i] != '_' {
+			continue
+		}
+		idx, err := strconv.Atoi(rest[:i])
+		if err != nil {
+			continue
+		}
+		found = true
+		if idx > maxIdx {
+			maxIdx = idx
+		}
+	}
+
+	return maxIdx, found
 }
 
 // SplitString splits the given string on the provided rune, unless the rune is

@@ -913,6 +913,297 @@ func TestProcessWith(t *testing.T) {
 			}),
 		},
 
+		// Indexed struct slices
+		{
+			name: "slice/struct/basic",
+			target: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			exp: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "a"},
+					{Type: "b"},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_TYPE": "a",
+				"SOME_ARRAY_1_TYPE": "b",
+			}),
+		},
+		{
+			name: "slice/struct/gap",
+			target: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			exp: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "a"},
+					{},
+					{Type: "c"},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_TYPE": "a",
+				"SOME_ARRAY_2_TYPE": "c",
+			}),
+		},
+		{
+			name: "slice/struct/pointer_elems",
+			target: &struct {
+				Array []*struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			exp: &struct {
+				Array []*struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []*struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "a"},
+					{Type: "b"},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_TYPE": "a",
+				"SOME_ARRAY_1_TYPE": "b",
+			}),
+		},
+		{
+			name: "slice/struct/pointer_slice",
+			target: &struct {
+				Array *[]struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			exp: &struct {
+				Array *[]struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: &[]struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "a"},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_TYPE": "a",
+			}),
+		},
+		{
+			name: "slice/struct/nested",
+			target: &struct {
+				Array []struct {
+					Inner []struct {
+						Name string `env:"NAME"`
+					} `env:"INNER"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			exp: &struct {
+				Array []struct {
+					Inner []struct {
+						Name string `env:"NAME"`
+					} `env:"INNER"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Inner []struct {
+						Name string `env:"NAME"`
+					} `env:"INNER"`
+				}{
+					{
+						Inner: []struct {
+							Name string `env:"NAME"`
+						}{
+							{Name: "x"},
+							{Name: "y"},
+						},
+					},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_INNER_0_NAME": "x",
+				"SOME_ARRAY_0_INNER_1_NAME": "y",
+			}),
+		},
+		{
+			name: "slice/struct/grow_existing",
+			target: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "keep"},
+				},
+			},
+			exp: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "keep"},
+					{Type: "new"},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_1_TYPE": "new",
+			}),
+		},
+		{
+			name: "slice/struct/presized_beyond_max",
+			target: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Type string `env:"TYPE"`
+				}{
+					{},
+					{Type: "b"},
+					{Type: "c"},
+				},
+			},
+			exp: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "A"},
+					{Type: "b"},
+					{Type: "c"},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_TYPE": "A",
+			}),
+		},
+		{
+			name: "array/struct/basic",
+			target: &struct {
+				Array [2]struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			exp: &struct {
+				Array [2]struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: [2]struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "a"},
+					{Type: "b"},
+				},
+			},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_TYPE": "a",
+				"SOME_ARRAY_1_TYPE": "b",
+			}),
+		},
+		{
+			name: "array/struct/overflow",
+			target: &struct {
+				Array [1]struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			lookuper: MapLookuper(map[string]string{
+				"SOME_ARRAY_0_TYPE": "a",
+				"SOME_ARRAY_1_TYPE": "b",
+			}),
+			err: ErrIndexOutOfBounds,
+		},
+		{
+			name: "slice/struct/required",
+			target: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY,required"`
+			}{},
+			lookuper: MapLookuper(nil),
+			err:      ErrMissingRequired,
+		},
+		{
+			name: "slice/struct/noinit_unset",
+			target: &struct {
+				Array *[]struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY,noinit"`
+			}{},
+			exp: &struct {
+				Array *[]struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY,noinit"`
+			}{
+				Array: nil,
+			},
+			lookuper: MapLookuper(nil),
+		},
+		{
+			name: "slice/struct/lookuper_no_keys",
+			target: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			lookuper: LookuperFunc(func(key string) (string, bool) {
+				return "", false
+			}),
+			err: ErrLookuperNoKeys,
+		},
+		{
+			name: "slice/struct/prefix_lookuper",
+			target: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{},
+			exp: &struct {
+				Array []struct {
+					Type string `env:"TYPE"`
+				} `env:"SOME_ARRAY"`
+			}{
+				Array: []struct {
+					Type string `env:"TYPE"`
+				}{
+					{Type: "a"},
+				},
+			},
+			lookuper: PrefixLookuper("APP_", MapLookuper(map[string]string{
+				"APP_SOME_ARRAY_0_TYPE": "a",
+			})),
+		},
+
 		// Private fields
 		{
 			name: "private/noop",
